@@ -28,25 +28,25 @@ impl Config {
         let json: Value = serde_json::from_str(&fs::read_to_string(&file)?)?;
         let variables = dotenv(&root.join(".env"))?;
         let get = |key: &str| env::var(key).ok().or_else(|| variables.get(key).cloned());
-        let url = get("GHOST_URL")
+        let url = get("VUUUT_URL")
             .or_else(|| string(&json, "/url"))
             .unwrap_or_else(|| "http://localhost:1971".to_owned());
         let explicit_port = url_port(&url);
         let url = Url::parse(&url)?;
-        let host = get("GHOST_SERVER__HOST")
+        let host = get("VUUUT_SERVER__HOST")
             .or_else(|| string(&json, "/server/host"))
             .unwrap_or_else(|| "127.0.0.1".to_owned());
-        let tls = get("GHOST_SSL").unwrap_or_else(|| {
+        let tls = get("VUUUT_SSL").unwrap_or_else(|| {
             if json["ssl"].is_object() || json["ssl"] == true {
                 "true".into()
             } else {
                 "false".into()
             }
         });
-        let tls = get("GHOST_SSL__MODE")
+        let tls = get("VUUUT_SSL__MODE")
             .or_else(|| string(&json, "/ssl/mode"))
             .unwrap_or(tls);
-        let port = get("GHOST_SERVER__PORT")
+        let port = get("VUUUT_SERVER__PORT")
             .map(|port| port.parse::<u16>())
             .transpose()?
             .or(json
@@ -63,17 +63,17 @@ impl Config {
         if port == 0 {
             return Err("The managed server needs a fixed, nonzero listening port.".into());
         }
-        let client = get("GHOST_DATABASE__CLIENT")
+        let client = get("VUUUT_DATABASE__CLIENT")
             .or_else(|| string(&json, "/database/client"))
             .unwrap_or_else(|| "sqlite3".to_owned());
         let database = if matches!(client.as_str(), "sqlite3" | "better-sqlite3" | "sqlite") {
-            let filename = get("GHOST_DATABASE__CONNECTION__FILENAME")
+            let filename = get("VUUUT_DATABASE__CONNECTION__FILENAME")
                 .or_else(|| string(&json, "/database/connection/filename"))
                 .unwrap_or_else(|| {
                     if environment == "production" {
-                        "content/data/ghost.db".into()
+                        "content/data/vuuut.db".into()
                     } else {
-                        "content/data/ghost-dev.db".into()
+                        "content/data/vuuut-dev.db".into()
                     }
                 });
             Some(root.join(filename))
@@ -94,9 +94,9 @@ impl Config {
         let mut command = Command::new(binary);
         command
             .current_dir(root)
-            .env("GHOST_ENV", &self.environment);
+            .env("VUUUT_ENV", &self.environment);
         for (key, value) in &self.variables {
-            if key != "GHOST_ENV" && env::var_os(key).is_none() {
+            if key != "VUUUT_ENV" && env::var_os(key).is_none() {
                 command.env(key, value);
             }
         }
