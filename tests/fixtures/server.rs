@@ -15,6 +15,7 @@ fn main() {
             )).unwrap();
             fs::write("content/port", port).unwrap();
         }
+        Some("version") => println!("fixture"),
         Some("doctor") => println!("fixture diagnostics passed"),
         Some("start") => {
             let sql = if REVISION == "fixture-broken" {

@@ -13,6 +13,23 @@ vuuut --version
 
 Cargo normally installs the command into `~/.cargo/bin`. The CLI command is named `vuuut`; it launches a separate server executable stored inside each managed installation.
 
+### Update the CLI
+
+`vuuut update` updates a site, not the CLI. To update the CLI, pull this repository and install it again:
+
+```sh
+git pull
+cargo install --locked --force --path .
+```
+
+Without a checkout, install the latest version straight from GitHub:
+
+```sh
+cargo install --locked --force --git https://github.com/anisulkibria/vuuut-cli.git
+```
+
+Sites keep running during a CLI update.
+
 ## Create a site
 
 ```sh
@@ -29,6 +46,16 @@ The default source is the Vuuut Git repository at `https://github.com/anisulkibr
 vuuut install --dir ./my-site --repo ../vuuut --ref main --port 1980
 ```
 
+### Use a server you already built
+
+`--binary` copies an existing server into the site instead of downloading and building one. Git, Rust, and Cargo are not needed.
+
+```sh
+vuuut install --dir ./my-site --binary ../vuuut/target/release/vuuut
+```
+
+The site runs its own copy, so rebuilding the original does not affect it. Run `vuuut update` to copy the original again, or `vuuut update --binary <file>` to copy from a different file. A site that builds from source can also change to a copied server this way, and `vuuut update --ref main` changes it back.
+
 ## Manage the site
 
 Run commands from the site directory or pass `--dir /path/to/site`.
@@ -41,7 +68,7 @@ Run commands from the site directory or pass `--dir /path/to/site`.
 | `vuuut status` | Show the site URL, installed revision, and process status. |
 | `vuuut doctor` | Run the installed server’s diagnostic checks. |
 | `vuuut log --follow` | Follow the server log. |
-| `vuuut update` | Fetch and build a newer revision. Restart the site if it was running. |
+| `vuuut update` | Fetch and build a newer revision, or copy the binary again for a site installed with `--binary`. Restart the site if it was running. |
 | `vuuut uninstall` | Stop the site and remove its managed source, binaries, build cache, and logs. Keep the site content and configuration. |
 
 An update of a running SQLite site takes a database backup before starting the new revision. If the new server fails to start, the CLI restores the SQLite backup and starts the previous release. Backups are stored under `.vuuut-cli/backups/`. Updates of stopped sites and updates with `--no-start` apply migrations on the next start. For a separately configured MySQL database, take a database backup before upgrading.

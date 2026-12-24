@@ -13,12 +13,15 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(name: &str) -> Self {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = env::temp_dir().join(format!("vuuut-cli-test-{}-{stamp}", std::process::id()));
+        let root = env::temp_dir().join(format!(
+            "vuuut-cli-test-{name}-{}-{stamp}",
+            std::process::id()
+        ));
         fs::create_dir(&root).unwrap();
         let site = root.join("site with spaces");
         Self { root, site }
@@ -99,7 +102,7 @@ fn get(port: u16) -> String {
 
 #[test]
 fn site_survives_updates_and_can_be_uninstalled() {
-    let f = Fixture::new();
+    let f = Fixture::new("source");
     let repo = f.root.join("upstream");
     fs::create_dir_all(repo.join("src")).unwrap();
     fs::create_dir_all(repo.join("content/themes/source")).unwrap();
@@ -171,6 +174,15 @@ fn site_survives_updates_and_can_be_uninstalled() {
     succeeds(f.cli(&["restart"]));
     assert!(get(port).ends_with("fixture-v2"));
 
+    // A site built from source can run a copied server and change back.
+    let server = f.root.join("server");
+    compile(&f.root, &server, "fixture-v3");
+    succeeds(f.cli(&["update", "--binary", server.to_str().unwrap()]));
+    assert!(get(port).ends_with("fixture-v3"));
+    succeeds(f.cli(&["update", "--ref", &second]));
+    assert!(get(port).ends_with("fixture-v2"));
+    assert!(!succeeds(f.cli(&["status"])).contains("Copied from"));
+
     succeeds(f.cli(&["uninstall"]));
     assert!(!f.site.join(".vuuut-cli").exists());
     assert!(f.site.join("config.production.json").is_file());
@@ -189,4 +201,66 @@ fn site_survives_updates_and_can_be_uninstalled() {
     succeeds(f.cli(&["uninstall", "--purge", "--yes"]));
     assert!(!f.site.join("content").exists());
     assert!(!f.site.join("config.production.json").exists());
+}
+
+fn compile(directory: &Path, output: &Path, label: &str) {
+    let source = directory.join("server.rs");
+    fs::write(
+        &source,
+        include_str!("fixtures/server.rs").replace("fixture-v1", label),
+    )
+    .unwrap();
+    succeeds(
+        Command::new("rustc")
+            .args(["--edition", "2021", "-o"])
+            .arg(output)
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
+fn site_runs_a_copy_of_an_existing_binary() {
+    let f = Fixture::new("binary");
+    let server = f.root.join("server");
+    let binary = server.to_str().unwrap();
+    compile(&f.root, &server, "fixture-v1");
+    let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    drop(socket);
+    let port_option = port.to_string();
+
+    // The CLI shares the server's name, so it is the likely wrong file.
+    let wrong = f.cli(&["install", "--binary", env!("CARGO_BIN_EXE_vuuut")]);
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("is not a Vuuut server"));
+
+    succeeds(f.cli(&["install", "--binary", binary, "--port", &port_option]));
+    assert!(get(port).ends_with("fixture-v1"));
+    let status = succeeds(f.cli(&["status"]));
+    assert!(status.contains("Copied from") && status.contains("running"));
+    assert!(!f.site.join(".vuuut-cli/source").exists());
+    assert!(!f.site.join(".vuuut-cli/build").exists());
+    assert!(succeeds(f.cli(&["update"])).contains("already at"));
+
+    // A rebuilt original reaches the site only through an update.
+    compile(&f.root, &server, "fixture-v2");
+    succeeds(f.cli(&["restart"]));
+    assert!(get(port).ends_with("fixture-v1"));
+    succeeds(f.cli(&["update"]));
+    assert!(get(port).ends_with("fixture-v2"));
+
+    let broken = f.root.join("broken");
+    compile(&f.root, &broken, "fixture-broken");
+    let failed = f.cli(&["update", "--binary", broken.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&failed.stderr)
+        .contains("Restored the prior revision and database"));
+    assert!(get(port).ends_with("fixture-v2"));
+
+    let source = f.cli(&["update", "--ref", "main"]);
+    assert!(String::from_utf8_lossy(&source.stderr).contains("no source to build"));
+    let releases = fs::read_dir(f.site.join(".vuuut-cli/releases")).unwrap();
+    assert!(releases
+        .flatten()
+        .all(|entry| !entry.file_name().to_string_lossy().starts_with("incoming")));
 }

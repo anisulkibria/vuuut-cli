@@ -24,6 +24,9 @@ const MANIFEST: &str = "install.json";
 struct InstallState {
     environment: String,
     reference: Option<String>,
+    /// The server binary this site copies, when it does not build its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binary: Option<PathBuf>,
     revision: String,
 }
 
@@ -152,6 +155,9 @@ impl Site {
         println!("Site         {}", self.root.display());
         println!("URL          {}", config.url);
         println!("Revision     {}", installed.revision);
+        if let Some(binary) = &installed.binary {
+            println!("Copied from  {}", binary.display());
+        }
         match Process::read(&self.state)? {
             Some(process) if process.running(&self.state)? => {
                 println!("Status       running (PID {})", process.pid)
@@ -191,18 +197,41 @@ impl Site {
         release::checked(command.arg(path), "read server log")
     }
 
-    pub fn update(&self, reference: Option<String>, no_start: bool) -> Result<()> {
+    pub fn update(
+        &self,
+        reference: Option<String>,
+        binary: Option<PathBuf>,
+        no_start: bool,
+    ) -> Result<()> {
         let _lock = self.lock()?;
         let installed = self.metadata()?;
         let config = Config::load(&self.root, &installed.environment)?;
-        let reference = reference.or_else(|| installed.reference.clone());
-        let source = self.state.join("source");
-        release::refresh(&source)?;
-        let revision = release::commit(&source, reference.as_deref())?;
-        let next = InstallState {
-            environment: installed.environment.clone(),
-            reference,
-            revision,
+        // An explicit reference moves a site from a copied binary to the source.
+        let binary = match (binary, &reference) {
+            (Some(path), _) => Some(server_binary(&path)?),
+            (None, None) => installed.binary.clone(),
+            (None, Some(_)) => None,
+        };
+        let next = if let Some(path) = binary {
+            InstallState {
+                environment: installed.environment.clone(),
+                reference: None,
+                revision: release::adopt(&self.state, &path)?,
+                binary: Some(path),
+            }
+        } else {
+            let reference = reference.or_else(|| installed.reference.clone());
+            let source = self.state.join("source");
+            if !source.is_dir() {
+                return Err("This site was installed from a binary and has no source to build. Use vuuut update --binary.".into());
+            }
+            release::refresh(&source)?;
+            InstallState {
+                environment: installed.environment.clone(),
+                revision: release::commit(&source, reference.as_deref())?,
+                reference,
+                binary: None,
+            }
         };
         if next.revision == installed.revision {
             self.save(&next)?;
@@ -210,7 +239,9 @@ impl Site {
             return Ok(());
         }
         // Build before taking the running site offline.
-        release::build(&self.state, &next.revision)?;
+        if next.binary.is_none() {
+            release::build(&self.state, &next.revision)?;
+        }
         let running = match Process::read(&self.state)? {
             Some(process) => process.running(&self.state)?,
             None => false,
@@ -300,8 +331,16 @@ fn remove_if_exists(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn server_binary(path: &Path) -> Result<PathBuf> {
+    fs::canonicalize(path)
+        .map_err(|error| format!("server binary {}: {error}", path.display()).into())
+}
+
 pub fn install(dir: &Path, options: Install) -> Result<()> {
-    release::prerequisites()?;
+    let copied = options.binary.as_deref().map(server_binary).transpose()?;
+    if copied.is_none() {
+        release::prerequisites()?;
+    }
     fs::create_dir_all(dir)?;
     let root = fs::canonicalize(dir)?;
     let state = root.join(STATE);
@@ -326,12 +365,20 @@ pub fn install(dir: &Path, options: Install) -> Result<()> {
     if site.state.join(MANIFEST).exists() {
         return Err("Vuuut is already installed here. Use vuuut update.".into());
     }
-    let repo = release::repository(&options.repo)?;
-    release::clone_into(&site.state, &repo)?;
-    let source = site.state.join("source");
-    let revision = release::commit(&source, options.r#ref.as_deref())?;
-    let binary = release::build(&site.state, &revision)?;
-    release::seed_content(&site.state, &site.root)?;
+    let revision = if let Some(path) = &copied {
+        // The server writes its own theme and routes on the first start.
+        fs::create_dir_all(site.root.join("content/data"))?;
+        release::adopt(&site.state, path)?
+    } else {
+        let repo = release::repository(&options.repo)?;
+        release::clone_into(&site.state, &repo)?;
+        let source = site.state.join("source");
+        let revision = release::commit(&source, options.r#ref.as_deref())?;
+        release::build(&site.state, &revision)?;
+        release::seed_content(&site.state, &site.root)?;
+        revision
+    };
+    let binary = release::binary(&site.state, &revision);
 
     if !site
         .root
@@ -343,6 +390,7 @@ pub fn install(dir: &Path, options: Install) -> Result<()> {
     let installed = InstallState {
         environment: options.env,
         reference: options.r#ref,
+        binary: copied,
         revision,
     };
     let config = Config::load(&site.root, &installed.environment)?;

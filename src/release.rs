@@ -1,7 +1,8 @@
 use crate::Result;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -170,6 +171,45 @@ pub fn build(state: &Path, revision: &str) -> Result<PathBuf> {
     fs::copy(target.join("release").join(name), &staged)?;
     fs::rename(staged, &installed)?;
     Ok(installed)
+}
+
+/// Copy an already built server into the releases and return its revision,
+/// the SHA-256 of the file. The site runs its own copy, so rebuilding the
+/// original changes nothing here until the next update.
+pub fn adopt(state: &Path, path: &Path) -> Result<String> {
+    if !path.is_file() {
+        return Err(format!("No server binary at {}.", path.display()).into());
+    }
+    let releases = state.join("releases");
+    fs::create_dir_all(&releases)?;
+    let staged = releases.join(format!("incoming-{}", std::process::id()));
+    let adopted = (|| -> Result<String> {
+        fs::copy(path, &staged)?;
+        // This CLI is also called vuuut, but only the server has a version command.
+        let answers = Command::new(&staged)
+            .arg("version")
+            .current_dir(&releases)
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !answers {
+            return Err(format!(
+                "{} is not a Vuuut server for this machine. Use the server binary, such as vuuut/target/release/vuuut.",
+                path.display()
+            )
+            .into());
+        }
+        let mut hash = Sha256::new();
+        io::copy(&mut fs::File::open(&staged)?, &mut hash)?;
+        let revision = format!("{:x}", hash.finalize());
+        let installed = binary(state, &revision);
+        if !installed.is_file() {
+            fs::create_dir_all(installed.parent().expect("release path has a parent"))?;
+            fs::rename(&staged, &installed)?;
+        }
+        Ok(revision)
+    })();
+    let _ = fs::remove_file(&staged);
+    adopted
 }
 
 pub fn seed_content(state: &Path, root: &Path) -> Result<()> {

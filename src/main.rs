@@ -22,11 +22,14 @@ struct Cli {
 enum Action {
     /// Download, build, configure, and start a new site
     Install(Install),
-    /// Build and activate a newer revision
+    /// Build or copy a newer server and activate it
     Update {
         /// Branch, tag, or commit to track instead of the current reference
         #[arg(long)]
         r#ref: Option<String>,
+        /// Copy this built server instead of building one. Later updates copy it again
+        #[arg(long, value_name = "FILE", conflicts_with = "ref")]
+        binary: Option<PathBuf>,
         /// Leave the site stopped after updating
         #[arg(long)]
         no_start: bool,
@@ -67,6 +70,9 @@ struct Install {
     /// Branch, tag, or commit to install
     #[arg(long)]
     r#ref: Option<String>,
+    /// Copy this built server instead of downloading and building one
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["repo", "ref"])]
+    binary: Option<PathBuf>,
     /// Public site URL
     #[arg(long)]
     url: Option<String>,
@@ -109,7 +115,11 @@ fn run(cli: Cli) -> Result<()> {
         Err(error) => return Err(error),
     };
     match cli.command {
-        Action::Update { r#ref, no_start } => site.update(r#ref, no_start),
+        Action::Update {
+            r#ref,
+            binary,
+            no_start,
+        } => site.update(r#ref, binary, no_start),
         Action::Start => site.start(),
         Action::Stop => site.stop(),
         Action::Restart => site.restart(),
